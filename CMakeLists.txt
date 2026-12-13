@@ -101,7 +101,19 @@ message(STATUS "待汇编源文件: ${_asm_count} 个 -> ${ASM_BIN_DIR}")
 # 4) 运行时冒烟测试：在 DOSBox 里跑 ci_smoke.exe
 # ---------------------------------------------------------------------
 if(ASM_ENABLE_RUN_TEST)
-  find_program(DOSBOX_EXECUTABLE NAMES dosbox dosbox-staging dosbox-x)
+  find_program(DOSBOX_EXECUTABLE NAMES dosbox DOSBox dosbox-staging dosbox-x)
+  # Windows 上 `choco install dosbox` 不会生成 PATH 里的 shim，
+  # 真正的可执行文件在 "C:\Program Files (x86)\DOSBox-0.74-3\DOSBox.exe"，
+  # 这里按安装目录再兜底找一次。
+  if(NOT DOSBOX_EXECUTABLE AND WIN32)
+    file(GLOB _dosbox_candidates
+      "$ENV{ProgramFiles\(x86\)}/DOSBox*/DOSBox.exe"
+      "$ENV{ProgramW6432}/DOSBox*/DOSBox.exe"
+      "$ENV{ProgramFiles}/DOSBox*/DOSBox.exe")
+    if(_dosbox_candidates)
+      list(GET _dosbox_candidates 0 DOSBOX_EXECUTABLE)
+    endif()
+  endif()
   if(NOT DOSBOX_EXECUTABLE)
     message(WARNING "未找到 DOSBox，运行时测试已跳过（可用 -DASM_ENABLE_RUN_TEST=OFF 关掉本提示）")
   else()
