@@ -31,8 +31,7 @@ string(REPLACE "\\" "/" _mount "${_exe_dir}")
 
 file(MAKE_DIRECTORY "${WORK_DIR}")
 set(_out "${_exe_dir}/OUT.TXT")
-set(_rc  "${_exe_dir}/RC.TXT")
-foreach(_f "${_out}" "${_rc}")
+foreach(_f "${_out}")
   if(EXISTS "${_f}")
     file(REMOVE "${_f}")
   endif()
@@ -48,18 +47,19 @@ if(NOT WIN32)
   set(ENV{SDL_AUDIODRIVER} dummy)
 endif()
 
-# DOSBox 的 shell 不展开 %ERRORLEVEL%，借一个批处理来取退出码
+# 借一个批处理执行程序：DOS 的重定向要写在批处理里才生效
 set(_bat "${_exe_dir}/__RUN.BAT")
+# 批处理末尾必须自带 exit：写在 -c 里的 exit 会被批处理上下文吞掉，
+# DOSBox 就会停在提示符上直到超时被杀。
 file(WRITE "${_bat}"
-"@echo off\r\n${_stem}.EXE > OUT.TXT\r\necho RC=%ERRORLEVEL% > RC.TXT\r\n")
+"@echo off\r\n${_stem}.EXE > OUT.TXT\r\nexit\r\n")
 
-# DOS 侧命令：执行批处理（内含程序调用与退出码落盘）-> 退出
+# DOS 侧命令：挂载目录 -> 执行批处理（程序 + 重定向 + exit）
 execute_process(
   COMMAND "${DOSBOX}"
           -c "mount c \"${_mount}\""
           -c "c:"
           -c "__RUN.BAT"
-          -c "exit"
   WORKING_DIRECTORY "${WORK_DIR}"
   RESULT_VARIABLE _dosbox_rc
   OUTPUT_VARIABLE _stdout
@@ -77,16 +77,11 @@ else()
   message(WARNING "${_stem}.EXE 没有产生任何 DOS 输出（很多练习程序只写显存，属于正常）")
 endif()
 
-if(EXISTS "${_rc}")
-  file(READ "${_rc}" _rc_text)
-  string(STRIP "${_rc_text}" _rc_text)
-  message(STATUS "DOS errorlevel: ${_rc_text}")
-endif()
 
 # 本次新出现的文件（程序写盘的结果，比如 CI_OK.TXT）
 file(GLOB _after RELATIVE "${_exe_dir}" "${_exe_dir}/*")
 foreach(_f IN LISTS _after)
-  if(NOT _f IN_LIST _before AND NOT _f STREQUAL "OUT.TXT" AND NOT _f STREQUAL "RC.TXT")
+  if(NOT _f IN_LIST _before AND NOT _f STREQUAL "OUT.TXT" )
     message(STATUS "新生成文件: ${_f}")
   endif()
 endforeach()

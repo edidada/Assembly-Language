@@ -73,6 +73,22 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DJWASM_EXECUTABLE="$GITHUB_WORKSPACE/bin/jwasm"
 
+      # 分支上没法用 workflow_dispatch 时，从提交信息取目标：
+      #   git commit -m "xxx [dosbox] ch4/lab3/t1.exe"
+      - name: Resolve exe
+        run: |
+          set -euo pipefail
+          exe="$EXE_PATH"
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            msg=$(jq -r '.head_commit.message // ""' "$GITHUB_EVENT_PATH")
+            picked=$(printf '%s\n' "$msg" \
+              | grep -oE '\[dosbox\][[:space:]]*[^[:space:]]+\.exe' | head -1 \
+              | sed -E 's/\[dosbox\][[:space:]]*//' || true)
+            if [ -n "${picked:-}" ]; then exe="$picked"; fi
+          fi
+          echo "EXE_PATH=${exe}" >> "$GITHUB_ENV"
+          echo "待运行的 exe: ${exe}"
+
       # 由 exe 路径反推 CMake 目标名：ch4/lab3/t1.exe -> asm_ch4_lab3_t1
       - name: Build target
         run: |
