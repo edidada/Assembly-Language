@@ -19,6 +19,14 @@ on:
         required: true
         default: '_ci/ci_smoke.exe'
         type: string
+  # workflow_dispatch 只能从默认分支解析 workflow id，本仓库默认分支是 master，
+  # 所以在特性分支上改用提交信息里的标记来触发：commit message 含 [dosbox] 即运行。
+  push:
+    branches: [ 'edidada/**' ]
+    paths:
+      - '源代码/**'
+      - 'cmake/**'
+      - '.github/workflows/dosbox-debug.yml'
 
 permissions:
   contents: read
@@ -29,9 +37,12 @@ concurrency:
 
 jobs:
   dosbox-debug:
-    name: DOSBox (${{ inputs.exe }})
+    name: DOSBox (${{ inputs.exe || '_ci/ci_smoke.exe' }})
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[dosbox]')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    env:
+      EXE_PATH: ${{ inputs.exe || '_ci/ci_smoke.exe' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -66,7 +77,7 @@ jobs:
       - name: Build target
         run: |
           set -euo pipefail
-          exe='${{ inputs.exe }}'
+          exe="$EXE_PATH"
           target="asm_$(echo "${exe%.*}" | tr '/' '_')"
           echo "TARGET=${target}" | tee -a "$GITHUB_ENV"
           cmake --build build --target "${target}" --parallel "$(nproc)"
@@ -74,7 +85,7 @@ jobs:
       - name: Run under DOSBox
         run: |
           set -euo pipefail
-          exe='${{ inputs.exe }}'
+          exe="$EXE_PATH"
           cmake -DDOSBOX="$(command -v dosbox)" \
                 -DEXE="$GITHUB_WORKSPACE/build/bin/${exe}" \
                 -DWORK_DIR="$GITHUB_WORKSPACE/build/run" \
