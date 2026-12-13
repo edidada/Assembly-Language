@@ -1,0 +1,72 @@
+name: CMake Build & Test
+
+on:
+  push:
+    branches: [ master, main, 'edidada/**' ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cmake-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cmake-build-test:
+    name: CMake (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc make git cmake dosbox
+          cmake --version | head -1
+
+      # CMake 只负责驱动汇编，汇编器本身用 JWasm（同 build.yml 的做法）
+      - name: Build JWasm
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch v2.20 \
+            https://github.com/Baron-von-Riedesel/JWasm.git "$RUNNER_TEMP/JWasm"
+          make -C "$RUNNER_TEMP/JWasm" -f GccUnix.mak -j"$(nproc)"
+          mkdir -p "$GITHUB_WORKSPACE/bin"
+          cp "$(find "$RUNNER_TEMP/JWasm" -type f -name jwasm | head -1)" \
+             "$GITHUB_WORKSPACE/bin/jwasm"
+          echo "$GITHUB_WORKSPACE/bin" >> "$GITHUB_PATH"
+          jwasm -h | head -2 || true
+
+      - name: Configure
+        run: |
+          cmake -S . -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DJWASM_EXECUTABLE="$GITHUB_WORKSPACE/bin/jwasm"
+
+      - name: Build (assemble every .asm)
+        run: cmake --build build --parallel "$(nproc)"
+
+      - name: Test (run under DOSBox)
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Summary
+        if: always()
+        run: |
+          count=$(find build/bin -name '*.exe' 2>/dev/null | wc -l)
+          {
+            echo "### CMake build"
+            echo ""
+            echo "- 汇编产物：${count} 个 DOS .EXE"
+            echo "- CTest：dosbox-smoke"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload DOS executables
+        uses: actions/upload-artifact@v7
+        with:
+          name: dos-exes
+          path: build/bin
+          if-no-files-found: error
