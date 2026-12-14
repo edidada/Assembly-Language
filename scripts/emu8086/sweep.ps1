@@ -166,6 +166,7 @@ foreach ($exe in $exes) {
     $load = 'fail'
     $initAddr = ''
     $finalAddr = ''
+    $ax = ''
     $stepCount = 0
     $stalled = ''
     $dialogs = @()
@@ -197,16 +198,41 @@ foreach ($exe in $exes) {
                 $now = if ($addrCtl -ne [IntPtr]::Zero) { ([W32B]::Text($addrCtl)).Trim() } else { '' }
                 if ($now -eq $last) { $same++ } else { $same = 0; $last = $now }
                 if ($same -ge 6) { $stalled = 'addr-stuck'; break }
-                if ($stepCount % 20 -eq 0) { Start-Sleep -Milliseconds 0 }
+                # 进入 F000 段以后 = 跑进 BIOS/DOS 的处理程序，用户代码已经执行完
+                if ($now -match '^(?<cs>[0-9A-Fa-f]{4}):') {
+                    $csv = [Convert]::ToInt32($Matches['cs'], 16)
+                    if ($csv -ge 0xF000) { $stalled = 'system-handler'; break }
+                }
             }
             $finalAddr = if ($addrCtl -ne [IntPtr]::Zero) { ([W32B]::Text($addrCtl)).Trim() } else { '' }
             if (($stalled -eq '') -and $stepCount -ge $Steps) { $stalled = 'step-limit' }
+
+            # 结束时的 AX：4C00 说明程序已经走完 DOS 的"带返回码退出"
+            $ax = ''
+            $hi = [W32B]::ById($win, 25); $lo = [W32B]::ById($win, 26)
+            if ($hi -ne [IntPtr]::Zero -and $lo -ne [IntPtr]::Zero) {
+                $h = ([W32B]::Text($hi)).Trim(); $l = ([W32B]::Text($lo)).Trim()
+                if ($h -match '^[0-9A-Fa-f]{1,2}$' -and $l -match '^[0-9A-Fa-f]{1,2}$') {
+                    $ax = ('{0:X2}{1:X2}' -f [Convert]::ToInt32($h, 16), [Convert]::ToInt32($l, 16))
+                }
+            }
+            if ($ax -eq '4C00' -and $stalled -eq 'system-handler') { $stalled = 'finished' }
 
             $extra = Get-Dialogs
             if ($extra) { $dialogs = $extra }
             $shot = Join-Path $shotDir ($tag + '.png')
             [void](Capture $win $shot)
-            L "  final=$finalAddr steps=$stepCount stalled=$stalled dialogs=$($dialogs -join ' || ')"
+
+            # 再点一次 screen 按钮（id=23），把代码区切换成模拟屏幕，抓第二张
+            $screenShot = ''
+            $screenBtn = [W32B]::ById($win, 23)
+            if ($screenBtn -ne [IntPtr]::Zero) {
+                [void][W32B]::Click($screenBtn)
+                Start-Sleep -Milliseconds 500
+                $screenShot = Join-Path $shotDir ($tag + '_screen.png')
+                [void](Capture $win $screenShot)
+            }
+            L "  final=$finalAddr ax=$ax steps=$stepCount stalled=$stalled dialogs=$($dialogs -join ' || ') shot=$screenShot"
         }
     }
     catch {
@@ -215,7 +241,7 @@ foreach ($exe in $exes) {
     }
     finally {
         Get-Process emu8086 -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-        $line = @($rel, $load, $initAddr, $finalAddr, $stepCount, $stalled, $shot) -join "`t"
+        $line = @($rel, $load, $initAddr, $finalAddr, $ax, $stepCount, $stalled, $shot) -join "`t"
         Add-Content -LiteralPath $tsvPath -Value $line -Encoding utf8
     }
 }
