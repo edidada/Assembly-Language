@@ -35,7 +35,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 45
     env:
-      EMU_URL: 'https://www.lo4d.com/get-file/emu8086/cabaade7ebab0eddb48718ae7f862939/'
+      EMU_URL: 'https://archive.org/download/emu8086v408/emu8086v408.zip'
       EMU_DIR: 'C:\emu8086'
     steps:
       - name: Checkout
@@ -84,20 +84,18 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $ProgressPreference = 'SilentlyContinue'
           $ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36'
-          $dst = "$env:RUNNER_TEMP\emu8086.exe"
+          $dst = "$env:RUNNER_TEMP\emu8086.zip"
           $urls = @(
             $env:EMU_URL,
-            'https://emu8086.en.lo4d.com/download/mirror-hs1',
-            'https://emu8086.en.lo4d.com/download/mirror-hs2'
+            'https://archive.org/download/Emu8086Setup/Emu8086/Emu8086Setup.exe'
           )
           $ok = $false
           foreach ($u in $urls) {
-            for ($try = 1; $try -le 2; $try++) {
+            for ($tryN = 1; $tryN -le 2; $tryN++) {
               try {
-                Write-Host "GET $u (try $try)"
+                Write-Host "GET $u (try $tryN)"
                 Invoke-WebRequest -Uri $u -OutFile $dst -Headers @{
                   'User-Agent' = $ua
-                  'Referer'    = 'https://emu8086.en.lo4d.com/download'
                 } -TimeoutSec 600 -MaximumRedirection 10
                 $len = (Get-Item $dst).Length
                 Write-Host "  got $len bytes"
@@ -111,7 +109,18 @@ jobs:
           }
           if (-not $ok) { throw 'download emu8086 failed' }
 
-          $p = Start-Process -FilePath $dst -Wait -PassThru -ArgumentList @(
+          # 解包：官方 4.08 分发包里是一个 Inno Setup 的 setup.exe
+          $setup = $dst
+          if ((Get-Item $dst).Extension -eq '.zip') {
+            Expand-Archive -Path $dst -DestinationPath "$env:RUNNER_TEMP\emu8086-raw" -Force
+            $setup = (Get-ChildItem "$env:RUNNER_TEMP\emu8086-raw" -Recurse -Filter 'setup.exe' | Select-Object -First 1).FullName
+            if (-not $setup) {
+              $setup = (Get-ChildItem "$env:RUNNER_TEMP\emu8086-raw" -Recurse -Filter '*.exe' | Select-Object -First 1).FullName
+            }
+          }
+          Write-Host "setup: $setup"
+
+          $p = Start-Process -FilePath $setup -Wait -PassThru -ArgumentList @(
             '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-',
             "/DIR=$env:EMU_DIR", '/LOG=C:\emu8086-install.log'
           )
