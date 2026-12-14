@@ -146,8 +146,12 @@ foreach ($exe in $exes) {
     $idx++
     $name = [IO.Path]::GetFileNameWithoutExtension($exe)
     $rel = $exe
-    $base = Split-Path $ExeDir -Leaf
-    if ($ExeDir) { $rel = $exe.Substring((Resolve-Path $ExeDir).Path.Length).TrimStart('\', '/') }
+    if ($ExeDir) {
+        $rootPath = (Resolve-Path $ExeDir).Path
+        if ($exe.StartsWith($rootPath, [StringComparison]::OrdinalIgnoreCase)) {
+            $rel = $exe.Substring($rootPath.Length).TrimStart('\', '/')
+        }
+    }
     $tag = $rel -replace '[\\/]', '_' -replace '\.exe$', ''
     L "[$idx/$($exes.Count)] $rel"
 
