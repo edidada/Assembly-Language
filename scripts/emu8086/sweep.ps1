@@ -249,6 +249,19 @@ foreach ($exe in $exes) {
             $finalAddr = if ($addrCtl -ne [IntPtr]::Zero) { ([W32B]::Text($addrCtl)).Trim() } else { '' }
             if (($stalled -eq '') -and $stepCount -ge $Steps) { $stalled = 'step-limit' }
 
+            # 步进停下后再等一会：emu8086 在"程序终止"时会异步弹框
+            for ($k = 0; $k -lt 8; $k++) {
+                $dlg = Find-TermDialog
+                if ($dlg) {
+                    $termText = $dlg.text
+                    $how = Dismiss-Dialog $dlg.hwnd
+                    if ($stalled -in @('system-handler', 'addr-stuck', '')) { $stalled = 'terminated' }
+                    L "  termination dialog: '$termText' dismiss=$how"
+                    break
+                }
+                Start-Sleep -Milliseconds 300
+            }
+
             # 结束时的寄存器诊断（id 25/26 未必是 AX，仅作记录）
             $ax = ''
             $hi = [W32B]::ById($win, 25); $lo = [W32B]::ById($win, 26)
@@ -268,41 +281,31 @@ foreach ($exe in $exes) {
             $screenShot = ''
             $screenBtn = [W32B]::ById($win, 23)
             if ($screenBtn -ne [IntPtr]::Zero) {
-                [void][W32B]::Click($screenBtn)
-                $sw2 = [Diagnostics.Stopwatch]::StartNew()
-                $screenWin = [IntPtr]::Zero
-                while ($sw2.ElapsedMilliseconds -lt 4000 -and $screenWin -eq [IntPtr]::Zero) {
-                    foreach ($h in [W32B]::Tops()) {
-                        if (-not [W32B]::IsWindowVisible($h)) { continue }
-                        $tt = [W32B]::Title($h)
-                        if ($tt -match 'emulator screen') { $screenWin = $h; break }
+                for ($try = 1; $try -le 3; $try++) {
+                    [void][W32B]::Click($screenBtn)
+                    $sw2 = [Diagnostics.Stopwatch]::StartNew()
+                    $screenWin = [IntPtr]::Zero
+                    while ($sw2.ElapsedMilliseconds -lt 3000 -and $screenWin -eq [IntPtr]::Zero) {
+                        foreach ($h in [W32B]::Tops()) {
+                            if (-not [W32B]::IsWindowVisible($h)) { continue }
+                            if ([W32B]::Title($h) -match 'emulator screen') { $screenWin = $h; break }
+                        }
+                        if ($screenWin -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 200 }
                     }
-                    if ($screenWin -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 200 }
+                    if ($screenWin -ne [IntPtr]::Zero) { break }
+                    $d = Find-TermDialog
+                    if ($d) { [void](Dismiss-Dialog $d.hwnd) }
                 }
                 if ($screenWin -ne [IntPtr]::Zero) {
                     Start-Sleep -Milliseconds 200
                     $screenShot = Join-Path $shotDir ($tag + '_screen.png')
                     [void](Capture $screenWin $screenShot)
-                    $rp = New-Object W32B+RECT
-                    [void][W32B]::GetWindowRect($screenWin, [ref]$rp)
-                    L "    screen window rect=$($rp.Left),$($rp.Top) $($rp.Right-$rp.Left)x$($rp.Bottom-$rp.Top)"
                 }
                 else {
                     L "    screen window not found"
                 }
             }
-            # 顺便把当前可见的 emu8086 模态框抓下来（诊断用）
-            foreach ($h in [W32B]::Tops()) {
-                if (-not [W32B]::IsWindowVisible($h)) { continue }
-                if ([W32B]::Class($h) -ne '#32770') { continue }
-                $tt = [W32B]::Title($h)
-                if ($tt -notmatch 'emu|8086') { continue }
-                $dlgShot = Join-Path $shotDir ($tag + '_dialog.png')
-                [void](Capture $h $dlgShot)
-                L "    dialog window title=$tt shot=$dlgShot"
-                break
-            }
-            # 寄存器区 16 个文本框，记原始值用于对照控件 id
+            # 寄存器区 16 个文本框，记原始值（诊断用）
             $regs = @()
             for ($rid = 25; $rid -le 40; $rid++) {
                 $c = [W32B]::ById($win, $rid)

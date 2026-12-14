@@ -138,22 +138,34 @@ jobs:
             Format-Table -AutoSize | Out-String -Width 200 | Tee-Object emu8086-tree.txt
 
       # ----------------------------------------------------------------
-      # 4) 试点：先用 4 个代表性程序验证"加载 / 单步 / 取地址 / 截图"链路
+      # 4) 生成 .lst 反汇编清单：把"地址 → 源码行"的对照留作证据
       # ----------------------------------------------------------------
-      - name: Trial sweep (4 programs)
-        timeout-minutes: 12
+      - name: Generate listings
         shell: pwsh
         run: |
-          $list = @(
-            (Resolve-Path 'build\bin\ch5\lab4_3.exe').Path,
-            (Resolve-Path 'build\bin\ch7\lab6\p71078b.exe').Path,
-            (Resolve-Path 'build\bin\ch17\coursedesign2\t3.exe').Path,
-            (Resolve-Path 'build\bin\ch15\lab15\lab15.exe').Path
-          ) -join "`n"
+          $ErrorActionPreference = 'Stop'
+          $dst = 'build\lst'
+          New-Item -ItemType Directory -Force $dst | Out-Null
+          $n = 0
+          Get-ChildItem 'build\src' -Recurse -Filter *.asm | Sort-Object FullName | ForEach-Object {
+            $rel = $_.FullName.Substring((Resolve-Path 'build\src').Path.Length).TrimStart('\')
+            $out = Join-Path (Resolve-Path $dst).Path (($rel -replace '\\', '_') -replace '\.asm$', '.lst')
+            & "$env:GITHUB_WORKSPACE\bin\jwasm.exe" -mz -Zm -q "-Fl=$out" "-Fo=$env:RUNNER_TEMP\tmp.exe" $_.FullName | Out-Null
+            if (Test-Path $out) { $n++ }
+          }
+          "listings: $n"
+
+      # ----------------------------------------------------------------
+      # 5) 全量扫描：66 个 exe 逐个 Load → 单步 → 记录
+      # ----------------------------------------------------------------
+      - name: Sweep all programs
+        timeout-minutes: 40
+        shell: pwsh
+        run: |
           & "$env:GITHUB_WORKSPACE\scripts\emu8086\sweep.ps1" `
-            -ExeList $list `
+            -ExeDir "$env:GITHUB_WORKSPACE\build\bin" `
             -OutDir "$env:GITHUB_WORKSPACE\out\emu8086" `
-            -Steps 200 `
+            -Steps 400 `
             -Emu "$env:EMU_DIR\emu8086.exe"
 
       - name: Summary
@@ -161,20 +173,18 @@ jobs:
         shell: pwsh
         run: |
           Get-Process emu8086 -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-          $out = @('### emu8086 trial', '', '```text')
-          $p = 'out\emu8086\sweep.log'
-          if (Test-Path $p) { $out += (Get-Content $p -Tail 60) } else { $out += '(no sweep.log)' }
-          $out += '```'
+          $out = @('### emu8086 sweep', '', '```tsv')
           $t = 'out\emu8086\report.tsv'
-          if (Test-Path $t) { $out += ''; $out += '```tsv'; $out += (Get-Content $t); $out += '```' }
+          if (Test-Path $t) { $out += (Get-Content $t) } else { $out += '(no report.tsv)' }
+          $out += '```'
           $out -join "`n" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
 
-      - name: Upload trial artifacts
+      - name: Upload sweep artifacts
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: emu8086-trial
+          name: emu8086-sweep
           path: |
             out/emu8086/**
-            emu8086-tree.txt
+            build/lst/**
           if-no-files-found: warn
