@@ -225,24 +225,43 @@ foreach ($exe in $exes) {
             $shot = Join-Path $shotDir ($tag + '.png')
             [void](Capture $win $shot)
 
-            # 再点一次 screen 按钮（id=23），把代码区切换成模拟屏幕，抓第二张
+            # 点 screen 按钮（id=23）会弹出一个独立窗口 "emulator screen (80x25 chars)"
             $screenShot = ''
             $screenBtn = [W32B]::ById($win, 23)
             if ($screenBtn -ne [IntPtr]::Zero) {
                 [void][W32B]::Click($screenBtn)
-                Start-Sleep -Milliseconds 700
-                $screenShot = Join-Path $shotDir ($tag + '_screen.png')
-                [void](Capture $win $screenShot)
-                # 诊断：点击后有哪些顶层窗口
-                foreach ($h in [W32B]::Tops()) {
-                    if (-not [W32B]::IsWindowVisible($h)) { continue }
-                    $tt = [W32B]::Title($h)
-                    if ($tt -match 'emu|8086|screen|Screen') {
-                        $rp = New-Object W32B+RECT
-                        [void][W32B]::GetWindowRect($h, [ref]$rp)
-                        L "    topwin class=$([W32B]::Class($h)) title=$tt rect=$($rp.Left),$($rp.Top) $($rp.Right-$rp.Left)x$($rp.Bottom-$rp.Top)"
+                $sw2 = [Diagnostics.Stopwatch]::StartNew()
+                $screenWin = [IntPtr]::Zero
+                while ($sw2.ElapsedMilliseconds -lt 4000 -and $screenWin -eq [IntPtr]::Zero) {
+                    foreach ($h in [W32B]::Tops()) {
+                        if (-not [W32B]::IsWindowVisible($h)) { continue }
+                        $tt = [W32B]::Title($h)
+                        if ($tt -match 'emulator screen') { $screenWin = $h; break }
                     }
+                    if ($screenWin -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 200 }
                 }
+                if ($screenWin -ne [IntPtr]::Zero) {
+                    Start-Sleep -Milliseconds 200
+                    $screenShot = Join-Path $shotDir ($tag + '_screen.png')
+                    [void](Capture $screenWin $screenShot)
+                    $rp = New-Object W32B+RECT
+                    [void][W32B]::GetWindowRect($screenWin, [ref]$rp)
+                    L "    screen window rect=$($rp.Left),$($rp.Top) $($rp.Right-$rp.Left)x$($rp.Bottom-$rp.Top)"
+                }
+                else {
+                    L "    screen window not found"
+                }
+            }
+            # 顺便把当前可见的 emu8086 模态框抓下来（诊断用）
+            foreach ($h in [W32B]::Tops()) {
+                if (-not [W32B]::IsWindowVisible($h)) { continue }
+                if ([W32B]::Class($h) -ne '#32770') { continue }
+                $tt = [W32B]::Title($h)
+                if ($tt -notmatch 'emu|8086') { continue }
+                $dlgShot = Join-Path $shotDir ($tag + '_dialog.png')
+                [void](Capture $h $dlgShot)
+                L "    dialog window title=$tt shot=$dlgShot"
+                break
             }
             # 寄存器区 16 个文本框，记原始值用于对照控件 id
             $regs = @()
