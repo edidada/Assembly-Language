@@ -124,12 +124,41 @@ function Get-Dialogs {
         if ($t -notmatch 'emu|8086|Error|error|错误|Warning') { continue }
         $texts = @()
         foreach ($k in [W32B]::Kids($h)) {
-            $kt = [W32B]::Text($k)
+            $kt = [W32B]::Title($k)
             if ($kt.Trim()) { $texts += $kt.Trim() }
         }
         $list += ($t + ' | ' + ($texts -join ' / '))
     }
     return $list
+}
+
+# 找出 emu8086 的模态框；返回 @{hwnd=..; text=..} 或 $null
+function Find-TermDialog {
+    foreach ($h in [W32B]::Tops()) {
+        if (-not [W32B]::IsWindowVisible($h)) { continue }
+        if ([W32B]::Class($h) -ne '#32770') { continue }
+        if ([W32B]::Title($h) -notmatch 'emu8086') { continue }
+        $texts = @()
+        foreach ($k in [W32B]::Kids($h)) {
+            $kt = [W32B]::Title($k)
+            if ($kt.Trim()) { $texts += $kt.Trim() }
+        }
+        return @{ hwnd = $h; text = ($texts -join ' / ') }
+    }
+    return $null
+}
+
+# 关闭模态框：点 "No"（不 reload），点不到就发 ESC
+function Dismiss-Dialog([IntPtr]$dlg) {
+    foreach ($k in [W32B]::Kids($dlg)) {
+        if ([W32B]::Class($k) -eq 'Button') {
+            $bt = [W32B]::Title($k)
+            if ($bt -match 'No|否') { [void][W32B]::Click($k); return 'clicked-no' }
+        }
+    }
+    $ok = foreach ($k in [W32B]::Kids($dlg)) { if ([W32B]::Title($k) -match 'OK') { [void][W32B]::Click($k); return 'clicked-ok' } }
+    [void][W32B]::PostMessage($dlg, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)  # WM_CLOSE
+    return 'wm-close'
 }
 
 function Capture([IntPtr]$h, [string]$path) {
@@ -199,6 +228,17 @@ foreach ($exe in $exes) {
                 $now = if ($addrCtl -ne [IntPtr]::Zero) { ([W32B]::Text($addrCtl)).Trim() } else { '' }
                 if ($now -eq $last) { $same++ } else { $same = 0; $last = $now }
                 if ($now -match '^(?<cs>[0-9A-Fa-f]{4}):') { if ([Convert]::ToInt32($Matches['cs'], 16) -lt 0xF000) { $lastUser = $now } }
+                # 每 4 步查一次模态框：emu8086 在程序终止时会弹 "program terminated. reload:"
+                if ($stepCount % 4 -eq 0) {
+                    $dlg = Find-TermDialog
+                    if ($dlg) {
+                        $termText = $dlg.text
+                        $how = Dismiss-Dialog $dlg.hwnd
+                        $stalled = 'terminated'
+                        L "  program-terminated at step $stepCount; dialog='$termText'; dismiss=$how"
+                        break
+                    }
+                }
                 if ($same -ge 6) { $stalled = 'addr-stuck'; break }
                 # 进入 F000 段以后 = 跑进 BIOS/DOS 的处理程序，用户代码已经执行完
                 if ($now -match '^(?<cs>[0-9A-Fa-f]{4}):') {
@@ -209,7 +249,7 @@ foreach ($exe in $exes) {
             $finalAddr = if ($addrCtl -ne [IntPtr]::Zero) { ([W32B]::Text($addrCtl)).Trim() } else { '' }
             if (($stalled -eq '') -and $stepCount -ge $Steps) { $stalled = 'step-limit' }
 
-            # 结束时的 AX：4C00 说明程序已经走完 DOS 的"带返回码退出"
+            # 结束时的寄存器诊断（id 25/26 未必是 AX，仅作记录）
             $ax = ''
             $hi = [W32B]::ById($win, 25); $lo = [W32B]::ById($win, 26)
             if ($hi -ne [IntPtr]::Zero -and $lo -ne [IntPtr]::Zero) {
@@ -218,7 +258,6 @@ foreach ($exe in $exes) {
                     $ax = ('{0:X2}{1:X2}' -f [Convert]::ToInt32($h, 16), [Convert]::ToInt32($l, 16))
                 }
             }
-            if ($ax -eq '4C00' -and $stalled -eq 'system-handler') { $stalled = 'finished' }
 
             $extra = Get-Dialogs
             if ($extra) { $dialogs = $extra }
