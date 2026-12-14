@@ -32,7 +32,7 @@ if (-not (Test-Path $shotDir)) { New-Item -ItemType Directory -Force -Path $shot
 $logPath = Join-Path $OutDir 'sweep.log'
 $tsvPath = Join-Path $OutDir 'report.tsv'
 Set-Content -LiteralPath $logPath -Value "=== emu8086 sweep ===" -Encoding utf8
-Set-Content -LiteralPath $tsvPath -Value "exe`tload`tinit_csip`tfinal_csip`tsteps`tstalled`tshot" -Encoding utf8
+Set-Content -LiteralPath $tsvPath -Value "exe`tload`tinit_csip`tfinal_csip`tlast_user`tsteps`tstalled`tshot" -Encoding utf8
 
 function L([string]$s) {
     Add-Content -LiteralPath $logPath -Value $s -Encoding utf8
@@ -166,6 +166,7 @@ foreach ($exe in $exes) {
     $load = 'fail'
     $initAddr = ''
     $finalAddr = ''
+    $lastUser = ''
     $ax = ''
     $stepCount = 0
     $stalled = ''
@@ -197,6 +198,7 @@ foreach ($exe in $exes) {
                 $stepCount++
                 $now = if ($addrCtl -ne [IntPtr]::Zero) { ([W32B]::Text($addrCtl)).Trim() } else { '' }
                 if ($now -eq $last) { $same++ } else { $same = 0; $last = $now }
+                if ($now -match '^(?<cs>[0-9A-Fa-f]{4}):') { if ([Convert]::ToInt32($Matches['cs'], 16) -lt 0xF000) { $lastUser = $now } }
                 if ($same -ge 6) { $stalled = 'addr-stuck'; break }
                 # 进入 F000 段以后 = 跑进 BIOS/DOS 的处理程序，用户代码已经执行完
                 if ($now -match '^(?<cs>[0-9A-Fa-f]{4}):') {
@@ -228,10 +230,27 @@ foreach ($exe in $exes) {
             $screenBtn = [W32B]::ById($win, 23)
             if ($screenBtn -ne [IntPtr]::Zero) {
                 [void][W32B]::Click($screenBtn)
-                Start-Sleep -Milliseconds 500
+                Start-Sleep -Milliseconds 700
                 $screenShot = Join-Path $shotDir ($tag + '_screen.png')
                 [void](Capture $win $screenShot)
+                # 诊断：点击后有哪些顶层窗口
+                foreach ($h in [W32B]::Tops()) {
+                    if (-not [W32B]::IsWindowVisible($h)) { continue }
+                    $tt = [W32B]::Title($h)
+                    if ($tt -match 'emu|8086|screen|Screen') {
+                        $rp = New-Object W32B+RECT
+                        [void][W32B]::GetWindowRect($h, [ref]$rp)
+                        L "    topwin class=$([W32B]::Class($h)) title=$tt rect=$($rp.Left),$($rp.Top) $($rp.Right-$rp.Left)x$($rp.Bottom-$rp.Top)"
+                    }
+                }
             }
+            # 寄存器区 16 个文本框，记原始值用于对照控件 id
+            $regs = @()
+            for ($rid = 25; $rid -le 40; $rid++) {
+                $c = [W32B]::ById($win, $rid)
+                if ($c -ne [IntPtr]::Zero) { $regs += ([W32B]::Text($c)).Trim() } else { $regs += '?' }
+            }
+            L "  regs25-40=$($regs -join ',')"
             L "  final=$finalAddr ax=$ax steps=$stepCount stalled=$stalled dialogs=$($dialogs -join ' || ') shot=$screenShot"
         }
     }
@@ -241,9 +260,11 @@ foreach ($exe in $exes) {
     }
     finally {
         Get-Process emu8086 -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-        $line = @($rel, $load, $initAddr, $finalAddr, $ax, $stepCount, $stalled, $shot) -join "`t"
+        $line = @($rel, $load, $initAddr, $finalAddr, $lastUser, $stepCount, $stalled, $shot) -join "`t"
         Add-Content -LiteralPath $tsvPath -Value $line -Encoding utf8
     }
 }
 
 L '=== done ==='
+
+
