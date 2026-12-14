@@ -168,15 +168,29 @@ jobs:
             -Steps 400 `
             -Emu "$env:EMU_DIR\emu8086.exe"
 
+      # ----------------------------------------------------------------
+      # 6) 报告：report.tsv + .lst + 截图 → Markdown 表（地址映射到源码语句）
+      # ----------------------------------------------------------------
+      - name: Build markdown table
+        if: always()
+        shell: pwsh
+        run: |
+          $t = 'out\emu8086\report.tsv'
+          if (-not (Test-Path $t)) { "no report.tsv, skip"; exit 0 }
+          & "$env:GITHUB_WORKSPACE\scripts\emu8086\make_report.ps1" `
+            -Report $t `
+            -LstDir "$env:GITHUB_WORKSPACE\build\lst" `
+            -ShotDir "$env:GITHUB_WORKSPACE\out\emu8086\shots" `
+            -Out "$env:GITHUB_WORKSPACE\out\emu8086\report.md"
+
       - name: Summary
         if: always()
         shell: pwsh
         run: |
           Get-Process emu8086 -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-          $out = @('### emu8086 sweep', '', '```tsv')
-          $t = 'out\emu8086\report.tsv'
-          if (Test-Path $t) { $out += (Get-Content $t) } else { $out += '(no report.tsv)' }
-          $out += '```'
+          $out = @('### emu8086 sweep', '')
+          $md = 'out\emu8086\report.md'
+          if (Test-Path $md) { $out += (Get-Content $md) } else { $out += '(no report.md)' }
           $out -join "`n" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
 
       - name: Upload sweep artifacts

@@ -177,6 +177,32 @@ function Capture([IntPtr]$h, [string]$path) {
     return $ok
 }
 
+# 点主窗口 id=23 的 screen 按钮，等 "emulator screen (80x25 chars)" 独立窗口出现
+function Open-ScreenWindow([IntPtr]$win) {
+    $screenBtn = [W32B]::ById($win, 23)
+    if ($screenBtn -eq [IntPtr]::Zero) { return [IntPtr]::Zero }
+    for ($try = 1; $try -le 3; $try++) {
+        $exist = foreach ($h in [W32B]::Tops()) {
+            if (-not [W32B]::IsWindowVisible($h)) { continue }
+            if ([W32B]::Title($h) -match 'emulator screen') { $h; break }
+        }
+        if ($exist) { return $exist }
+        [void][W32B]::Click($screenBtn)
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        while ($sw.ElapsedMilliseconds -lt 3000) {
+            $found = foreach ($h in [W32B]::Tops()) {
+                if (-not [W32B]::IsWindowVisible($h)) { continue }
+                if ([W32B]::Title($h) -match 'emulator screen') { $h; break }
+            }
+            if ($found) { return $found }
+            Start-Sleep -Milliseconds 200
+        }
+        $d = Find-TermDialog
+        if ($d) { [void](Dismiss-Dialog $d.hwnd) }
+    }
+    return [IntPtr]::Zero
+}
+
 $exes = Get-ExeList
 L "programs: $($exes.Count)"
 
@@ -201,6 +227,7 @@ foreach ($exe in $exes) {
     $stalled = ''
     $dialogs = @()
     $shot = ''
+    $screenWin = [IntPtr]::Zero
 
     try {
         $p = Start-Process -FilePath $Emu -ArgumentList @($exe) -PassThru
@@ -219,6 +246,9 @@ foreach ($exe in $exes) {
 
             $last = $initAddr
             $same = 0
+            # 一开始就把模拟屏窗口打开：程序跑完太快时，结尾再点 screen 会撞上"program terminated"模态框
+            $screenWin = Open-ScreenWindow $win
+            L "  screen window=$(if($screenWin -ne [IntPtr]::Zero){'open'}else{'not-open (will retry at end)'})"
             $sw = [Diagnostics.Stopwatch]::StartNew()
             while ($stepCount -lt $Steps -and $sw.Elapsed.TotalSeconds -lt $PerProgramTimeoutSec) {
                 if (-not [W32B]::IsWindow($win)) { $stalled = 'window-closed'; break }
@@ -277,33 +307,18 @@ foreach ($exe in $exes) {
             $shot = Join-Path $shotDir ($tag + '.png')
             [void](Capture $win $shot)
 
-            # 点 screen 按钮（id=23）会弹出一个独立窗口 "emulator screen (80x25 chars)"
+            # 模拟屏窗口：优先复用一开始就打开的那个，还活着就直接截；否则再点一次 screen
             $screenShot = ''
-            $screenBtn = [W32B]::ById($win, 23)
-            if ($screenBtn -ne [IntPtr]::Zero) {
-                for ($try = 1; $try -le 3; $try++) {
-                    [void][W32B]::Click($screenBtn)
-                    $sw2 = [Diagnostics.Stopwatch]::StartNew()
-                    $screenWin = [IntPtr]::Zero
-                    while ($sw2.ElapsedMilliseconds -lt 3000 -and $screenWin -eq [IntPtr]::Zero) {
-                        foreach ($h in [W32B]::Tops()) {
-                            if (-not [W32B]::IsWindowVisible($h)) { continue }
-                            if ([W32B]::Title($h) -match 'emulator screen') { $screenWin = $h; break }
-                        }
-                        if ($screenWin -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 200 }
-                    }
-                    if ($screenWin -ne [IntPtr]::Zero) { break }
-                    $d = Find-TermDialog
-                    if ($d) { [void](Dismiss-Dialog $d.hwnd) }
-                }
-                if ($screenWin -ne [IntPtr]::Zero) {
-                    Start-Sleep -Milliseconds 200
-                    $screenShot = Join-Path $shotDir ($tag + '_screen.png')
-                    [void](Capture $screenWin $screenShot)
-                }
-                else {
-                    L "    screen window not found"
-                }
+            if (-not ($screenWin -ne [IntPtr]::Zero -and [W32B]::IsWindow($screenWin))) {
+                $screenWin = Open-ScreenWindow $win
+            }
+            if ($screenWin -ne [IntPtr]::Zero -and [W32B]::IsWindow($screenWin)) {
+                Start-Sleep -Milliseconds 300
+                $screenShot = Join-Path $shotDir ($tag + '_screen.png')
+                [void](Capture $screenWin $screenShot)
+            }
+            else {
+                L "    screen window not found"
             }
             # 寄存器区 16 个文本框，记原始值（诊断用）
             $regs = @()
