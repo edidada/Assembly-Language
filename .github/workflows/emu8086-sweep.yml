@@ -82,18 +82,45 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
           $ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36'
-          curl.exe -fsSL --retry 3 --retry-delay 5 --max-time 600 -A $ua -e 'https://emu8086.en.lo4d.com/' `
-            -o "$env:RUNNER_TEMP\emu8086.exe" $env:EMU_URL
-          Get-Item "$env:RUNNER_TEMP\emu8086.exe" | Select-Object Length, FullName
-          $p = Start-Process -FilePath "$env:RUNNER_TEMP\emu8086.exe" -Wait -PassThru -ArgumentList `
-            '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', "/DIR=$env:EMU_DIR", '/LOG=C:\emu8086-install.log'
-          "installer exit code: $($p.ExitCode)"
+          $dst = "$env:RUNNER_TEMP\emu8086.exe"
+          $urls = @(
+            $env:EMU_URL,
+            'https://emu8086.en.lo4d.com/download/mirror-hs1',
+            'https://emu8086.en.lo4d.com/download/mirror-hs2'
+          )
+          $ok = $false
+          foreach ($u in $urls) {
+            for ($try = 1; $try -le 2; $try++) {
+              try {
+                Write-Host "GET $u (try $try)"
+                Invoke-WebRequest -Uri $u -OutFile $dst -Headers @{
+                  'User-Agent' = $ua
+                  'Referer'    = 'https://emu8086.en.lo4d.com/download'
+                } -TimeoutSec 600 -MaximumRedirection 10
+                $len = (Get-Item $dst).Length
+                Write-Host "  got $len bytes"
+                if ($len -ge 1500000) { $ok = $true; break }
+              } catch {
+                Write-Host "  failed: $($_.Exception.Message)"
+                Start-Sleep -Seconds 5
+              }
+            }
+            if ($ok) { break }
+          }
+          if (-not $ok) { throw 'download emu8086 failed' }
+
+          $p = Start-Process -FilePath $dst -Wait -PassThru -ArgumentList @(
+            '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-',
+            "/DIR=$env:EMU_DIR", '/LOG=C:\emu8086-install.log'
+          )
+          Write-Host "installer exit code: $($p.ExitCode)"
           if (-not (Test-Path "$env:EMU_DIR\emu8086.exe")) {
             Get-Content 'C:\emu8086-install.log' -ErrorAction SilentlyContinue | Select-Object -Last 40
             throw 'emu8086.exe not installed'
           }
-          (Get-Item "$env:EMU_DIR\emu8086.exe").VersionInfo | Format-List *
+          (Get-Item "$env:EMU_DIR\emu8086.exe").VersionInfo | Format-List FileVersion, ProductVersion, FileDescription
 
       - name: Dump install tree
         shell: pwsh
