@@ -64,9 +64,18 @@ public class W32B
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
     [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, IntPtr l);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, StringBuilder l);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, StringBuilder l, uint flags, uint timeout, out IntPtr result);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, int msg, IntPtr w, IntPtr l);
 
-    public static string Text(IntPtr h) { StringBuilder sb = new StringBuilder(8192); SendMessage(h, 0x000D, (IntPtr)8192, sb); return sb.ToString(); }
+    // 读控件文本：用 SendMessageTimeout，窗口挂死时不会把脚本一起拖住
+    public static string Text(IntPtr h)
+    {
+        StringBuilder sb = new StringBuilder(8192);
+        IntPtr res;
+        IntPtr r = SendMessageTimeout(h, 0x000D, (IntPtr)8192, sb, 0x0002 /*SMTO_ABORTIFHUNG*/, 2000, out res);
+        if (r == IntPtr.Zero) return "";
+        return sb.ToString();
+    }
     public static string Class(IntPtr h) { StringBuilder sb = new StringBuilder(512); GetClassName(h, sb, 512); return sb.ToString(); }
     public static string Title(IntPtr h) { StringBuilder sb = new StringBuilder(1024); GetWindowText(h, sb, 1024); return sb.ToString(); }
     public static List<IntPtr> Tops() { List<IntPtr> l = new List<IntPtr>(); EnumWindows((h, p) => { l.Add(h); return true; }, IntPtr.Zero); return l; }
@@ -78,8 +87,9 @@ public class W32B
         RECT r; if (!GetClientRect(ctl, out r)) return false;
         int x = (r.Right - r.Left) / 2, y = (r.Bottom - r.Top) / 2;
         IntPtr lp = (IntPtr)((y << 16) | (x & 0xFFFF));
-        SendMessage(ctl, 0x0201, (IntPtr)1, lp);
-        SendMessage(ctl, 0x0202, (IntPtr)0, lp);
+        // PostMessage：目标窗口若在模态框里挂住，也不会把脚本一起阻塞
+        PostMessage(ctl, 0x0201, (IntPtr)1, lp);   // WM_LBUTTONDOWN
+        PostMessage(ctl, 0x0202, (IntPtr)0, lp);   // WM_LBUTTONUP
         return true;
     }
 }
