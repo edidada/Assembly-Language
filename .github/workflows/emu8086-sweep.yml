@@ -138,18 +138,21 @@ jobs:
             Format-Table -AutoSize | Out-String -Width 200 | Tee-Object emu8086-tree.txt
 
       # ----------------------------------------------------------------
-      # 4) 探测：打开 lab4_3.exe，dump 窗口/控件（纯 Win32 P/Invoke，不用 AutoIt）
+      # 4) 试点：先用 4 个代表性程序验证"加载 / 单步 / 取地址 / 截图"链路
       # ----------------------------------------------------------------
-      - name: Probe (lab4_3.exe)
+      - name: Trial sweep (4 programs)
         shell: pwsh
         run: |
-          $exe = (Resolve-Path 'build\bin\ch5\lab4_3.exe').Path
-          Write-Host "exe: $exe"
-          & "$env:GITHUB_WORKSPACE\scripts\emu8086\EmuProbe.ps1" `
-            -Exe $exe `
-            -Log "$env:GITHUB_WORKSPACE\probe.log" `
-            -Shot "$env:GITHUB_WORKSPACE\desktop.png" `
-            -Steps 0 `
+          $list = @(
+            (Resolve-Path 'build\bin\ch5\lab4_3.exe').Path,
+            (Resolve-Path 'build\bin\ch7\lab6\p71078b.exe').Path,
+            (Resolve-Path 'build\bin\ch17\coursedesign2\t3.exe').Path,
+            (Resolve-Path 'build\bin\ch15\lab15\lab15.exe').Path
+          ) -join "`n"
+          & "$env:GITHUB_WORKSPACE\scripts\emu8086\sweep.ps1" `
+            -ExeList $list `
+            -OutDir "$env:GITHUB_WORKSPACE\out\emu8086" `
+            -Steps 200 `
             -Emu "$env:EMU_DIR\emu8086.exe"
 
       - name: Summary
@@ -157,18 +160,20 @@ jobs:
         shell: pwsh
         run: |
           Get-Process emu8086 -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-          $out = @('### emu8086 probe', '', '```text')
-          if (Test-Path probe.log) { $out += (Get-Content probe.log -Tail 100) } else { $out += '(no probe.log)' }
+          $out = @('### emu8086 trial', '', '```text')
+          $p = 'out\emu8086\sweep.log'
+          if (Test-Path $p) { $out += (Get-Content $p -Tail 60) } else { $out += '(no sweep.log)' }
           $out += '```'
+          $t = 'out\emu8086\report.tsv'
+          if (Test-Path $t) { $out += ''; $out += '```tsv'; $out += (Get-Content $t); $out += '```' }
           $out -join "`n" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
 
-      - name: Upload probe artifacts
+      - name: Upload trial artifacts
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: emu8086-probe
+          name: emu8086-trial
           path: |
-            probe.log
-            desktop.png
+            out/emu8086/**
             emu8086-tree.txt
           if-no-files-found: warn

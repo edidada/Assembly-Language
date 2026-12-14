@@ -1,0 +1,214 @@
+# ---------------------------------------------------------------------
+# emu8086 批量扫描
+#
+# 把 build/bin 下的 exe 逐个丢给 emu8086 4.08 的模拟器：加载 → 单步 →
+# 记录起始 CS:IP、停住时的 CS:IP、步数、是否推进、屏幕截图。
+#
+# 控件依据（来自 probe）：
+#   模拟器窗口 class=ThunderRT6FormDC，标题 "emulator: <文件名>"
+#   id=4     当前地址，文本形如 "0710:0000"
+#   id=42    single step 按钮
+#   id=46    stop 按钮
+#   id=25..40 寄存器区
+#
+# 用法：
+#   pwsh scripts/emu8086/sweep.ps1 -ExeDir build/bin -OutDir out/emu8086 -Steps 400
+# ---------------------------------------------------------------------
+param(
+    [string]$ExeList = '',
+    [string]$ExeDir = '',
+    [Parameter(Mandatory = $true)][string]$OutDir,
+    [int]$Steps = 400,
+    [string]$Emu = 'C:\emu8086\emu8086.exe',
+    [int]$PerProgramTimeoutSec = 60
+)
+
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Drawing
+
+if (-not (Test-Path $OutDir)) { New-Item -ItemType Directory -Force -Path $OutDir | Out-Null }
+$shotDir = Join-Path $OutDir 'shots'
+if (-not (Test-Path $shotDir)) { New-Item -ItemType Directory -Force -Path $shotDir | Out-Null }
+$logPath = Join-Path $OutDir 'sweep.log'
+$tsvPath = Join-Path $OutDir 'report.tsv'
+Set-Content -LiteralPath $logPath -Value "=== emu8086 sweep ===" -Encoding utf8
+Set-Content -LiteralPath $tsvPath -Value "exe`tload`tinit_csip`tfinal_csip`tsteps`tstalled`tshot" -Encoding utf8
+
+function L([string]$s) {
+    Add-Content -LiteralPath $logPath -Value $s -Encoding utf8
+    Write-Host $s
+}
+
+if (-not (Test-Path $Emu)) { throw "emu8086 not found: $Emu" }
+
+Add-Type -TypeDefinition @'
+using System;
+using System.Text;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+
+public class W32B
+{
+    public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
+    [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+
+    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr lParam);
+    [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr hWnd, EnumProc cb, IntPtr lParam);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hWnd);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder sb, int max);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder sb, int max);
+    [DllImport("user32.dll")] public static extern int GetDlgCtrlID(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
+    [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, IntPtr l);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, StringBuilder l);
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, int msg, IntPtr w, IntPtr l);
+
+    public static string Text(IntPtr h) { StringBuilder sb = new StringBuilder(8192); SendMessage(h, 0x000D, (IntPtr)8192, sb); return sb.ToString(); }
+    public static string Class(IntPtr h) { StringBuilder sb = new StringBuilder(512); GetClassName(h, sb, 512); return sb.ToString(); }
+    public static string Title(IntPtr h) { StringBuilder sb = new StringBuilder(1024); GetWindowText(h, sb, 1024); return sb.ToString(); }
+    public static List<IntPtr> Tops() { List<IntPtr> l = new List<IntPtr>(); EnumWindows((h, p) => { l.Add(h); return true; }, IntPtr.Zero); return l; }
+    public static List<IntPtr> Kids(IntPtr parent) { List<IntPtr> l = new List<IntPtr>(); EnumChildWindows(parent, (h, p) => { l.Add(h); return true; }, IntPtr.Zero); return l; }
+    public static IntPtr ById(IntPtr parent, int id) { foreach (IntPtr k in Kids(parent)) { if (GetDlgCtrlID(k) == id) return k; } return IntPtr.Zero; }
+
+    public static bool Click(IntPtr ctl)
+    {
+        RECT r; if (!GetClientRect(ctl, out r)) return false;
+        int x = (r.Right - r.Left) / 2, y = (r.Bottom - r.Top) / 2;
+        IntPtr lp = (IntPtr)((y << 16) | (x & 0xFFFF));
+        SendMessage(ctl, 0x0201, (IntPtr)1, lp);
+        SendMessage(ctl, 0x0202, (IntPtr)0, lp);
+        return true;
+    }
+}
+'@
+
+function Get-ExeList {
+    if ($ExeList) { return @($ExeList -split "`n" | Where-Object { $_.Trim() } | ForEach-Object { $_.Trim() }) }
+    if ($ExeDir) { return @(Get-ChildItem $ExeDir -Recurse -Filter *.exe | Sort-Object FullName | ForEach-Object { $_.FullName }) }
+    throw 'need -ExeList or -ExeDir'
+}
+
+function FindEmuWindow([string]$name, [int]$timeoutMs = 20000) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    while ($sw.ElapsedMilliseconds -lt $timeoutMs) {
+        foreach ($h in [W32B]::Tops()) {
+            if (-not [W32B]::IsWindowVisible($h)) { continue }
+            $c = [W32B]::Class($h)
+            $t = [W32B]::Title($h)
+            if ($c -eq 'ThunderRT6FormDC' -and $t -match 'emulator' -and $t -match [regex]::Escape($name)) { return $h }
+        }
+        Start-Sleep -Milliseconds 200
+    }
+    return [IntPtr]::Zero
+}
+
+function Get-Dialogs {
+    $list = @()
+    foreach ($h in [W32B]::Tops()) {
+        if (-not [W32B]::IsWindowVisible($h)) { continue }
+        if ([W32B]::Class($h) -ne '#32770') { continue }
+        $t = [W32B]::Title($h)
+        if ($t -notmatch 'emu|8086|Error|error|错误|Warning') { continue }
+        $texts = @()
+        foreach ($k in [W32B]::Kids($h)) {
+            $kt = [W32B]::Text($k)
+            if ($kt.Trim()) { $texts += $kt.Trim() }
+        }
+        $list += ($t + ' | ' + ($texts -join ' / '))
+    }
+    return $list
+}
+
+function Capture([IntPtr]$h, [string]$path) {
+    $r = New-Object W32B+RECT
+    if (-not [W32B]::GetWindowRect($h, [ref]$r)) { return $false }
+    $w = $r.Right - $r.Left; $hh = $r.Bottom - $r.Top
+    if ($w -le 0 -or $hh -le 0) { return $false }
+    $bmp = New-Object System.Drawing.Bitmap $w, $hh
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $hdc = $g.GetHdc()
+    $ok = [W32B]::PrintWindow($h, $hdc, 2)
+    $g.ReleaseHdc($hdc)
+    $g.Dispose()
+    $bmp.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
+    $bmp.Dispose()
+    return $ok
+}
+
+$exes = Get-ExeList
+L "programs: $($exes.Count)"
+
+$idx = 0
+foreach ($exe in $exes) {
+    $idx++
+    $name = [IO.Path]::GetFileNameWithoutExtension($exe)
+    $rel = $exe
+    $base = Split-Path $ExeDir -Leaf
+    if ($ExeDir) { $rel = $exe.Substring((Resolve-Path $ExeDir).Path.Length).TrimStart('\', '/') }
+    $tag = $rel -replace '[\\/]', '_' -replace '\.exe$', ''
+    L "[$idx/$($exes.Count)] $rel"
+
+    Get-Process emu8086 -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 400
+
+    $load = 'fail'
+    $initAddr = ''
+    $finalAddr = ''
+    $stepCount = 0
+    $stalled = ''
+    $dialogs = @()
+    $shot = ''
+
+    try {
+        $p = Start-Process -FilePath $Emu -ArgumentList @($exe) -PassThru
+        $win = FindEmuWindow $name 25000
+        if ($win -eq [IntPtr]::Zero) {
+            $dialogs = Get-Dialogs
+            L "  no emulator window; dialogs=$($dialogs -join ' || ')"
+        }
+        else {
+            $load = 'ok'
+            Start-Sleep -Milliseconds 300
+            $addrCtl = [W32B]::ById($win, 4)
+            $initAddr = if ($addrCtl -ne [IntPtr]::Zero) { ([W32B]::Text($addrCtl)).Trim() } else { '' }
+            $stepBtn = [W32B]::ById($win, 42)
+            L "  window=0x$($win.ToInt64().ToString('X')) init=$initAddr stepBtn=$(if($stepBtn -ne [IntPtr]::Zero){'found'}else{'MISSING'})"
+
+            $last = $initAddr
+            $same = 0
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            while ($stepCount -lt $Steps -and $sw.Elapsed.TotalSeconds -lt $PerProgramTimeoutSec) {
+                if (-not [W32B]::IsWindow($win)) { $stalled = 'window-closed'; break }
+                if ($stepBtn -eq [IntPtr]::Zero) { break }
+                [void][W32B]::Click($stepBtn)
+                $stepCount++
+                $now = if ($addrCtl -ne [IntPtr]::Zero) { ([W32B]::Text($addrCtl)).Trim() } else { '' }
+                if ($now -eq $last) { $same++ } else { $same = 0; $last = $now }
+                if ($same -ge 6) { $stalled = 'addr-stuck'; break }
+                if ($stepCount % 20 -eq 0) { Start-Sleep -Milliseconds 0 }
+            }
+            $finalAddr = if ($addrCtl -ne [IntPtr]::Zero) { ([W32B]::Text($addrCtl)).Trim() } else { '' }
+            if (($stalled -eq '') -and $stepCount -ge $Steps) { $stalled = 'step-limit' }
+
+            $extra = Get-Dialogs
+            if ($extra) { $dialogs = $extra }
+            $shot = Join-Path $shotDir ($tag + '.png')
+            [void](Capture $win $shot)
+            L "  final=$finalAddr steps=$stepCount stalled=$stalled dialogs=$($dialogs -join ' || ')"
+        }
+    }
+    catch {
+        L "  exception: $($_.Exception.Message)"
+        $stalled = 'exception'
+    }
+    finally {
+        Get-Process emu8086 -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        $line = @($rel, $load, $initAddr, $finalAddr, $stepCount, $stalled, $shot) -join "`t"
+        Add-Content -LiteralPath $tsvPath -Value $line -Encoding utf8
+    }
+}
+
+L '=== done ==='
