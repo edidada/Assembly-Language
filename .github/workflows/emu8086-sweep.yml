@@ -137,39 +137,20 @@ jobs:
           Get-ChildItem $env:EMU_DIR -Recurse | Select-Object FullName, Length |
             Format-Table -AutoSize | Out-String -Width 200 | Tee-Object emu8086-tree.txt
 
-      - name: Install AutoIt
-        shell: pwsh
-        run: |
-          choco install autoit -y --no-progress
-          $ai = @()
-          foreach ($p in @("C:\Program Files (x86)\AutoIt3\AutoIt3.exe", "C:\Program Files\AutoIt3\AutoIt3.exe")) {
-            if (Test-Path $p) { $ai += $p }
-          }
-          if (-not $ai) { throw 'AutoIt3.exe not found' }
-          "autoit: $($ai[0])"
-          "AUTOIT=$($ai[0])" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
-
       # ----------------------------------------------------------------
-      # 4) 探测：打开 lab4_3.exe，dump 窗口/控件
+      # 4) 探测：打开 lab4_3.exe，dump 窗口/控件（纯 Win32 P/Invoke，不用 AutoIt）
       # ----------------------------------------------------------------
       - name: Probe (lab4_3.exe)
         shell: pwsh
         run: |
-          $exe = Resolve-Path 'build\bin\ch5\lab4_3.exe'
-          "exe: $exe"
-          & $env:AUTOIT "$env:GITHUB_WORKSPACE\scripts\emu8086\probe.au3" "$exe" "$env:GITHUB_WORKSPACE\probe.log" 0
-          Start-Sleep -Seconds 3
-
-      - name: Screenshot
-        shell: pwsh
-        run: |
-          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-          $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
-          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
-          $g = [System.Drawing.Graphics]::FromImage($bmp)
-          $g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)
-          $bmp.Save("$env:GITHUB_WORKSPACE\desktop.png", [System.Drawing.Imaging.ImageFormat]::Png)
-          "screenshot: $((Get-Item desktop.png).Length) bytes"
+          $exe = (Resolve-Path 'build\bin\ch5\lab4_3.exe').Path
+          Write-Host "exe: $exe"
+          & "$env:GITHUB_WORKSPACE\scripts\emu8086\EmuProbe.ps1" `
+            -Exe $exe `
+            -Log "$env:GITHUB_WORKSPACE\probe.log" `
+            -Shot "$env:GITHUB_WORKSPACE\desktop.png" `
+            -Steps 0 `
+            -Emu "$env:EMU_DIR\emu8086.exe"
 
       - name: Summary
         if: always()
