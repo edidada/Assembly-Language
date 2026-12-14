@@ -1,0 +1,157 @@
+name: emu8086 Sweep (windows)
+
+# 目的：在 Windows runner 上装一份 emu8086 4.08，用它的模拟器把 build/bin 下的
+# 16 位 DOS 程序逐个 Load 起来跑，记录"能不能跑、卡在哪、屏幕出什么"。
+#
+# 触发方式与 dosbox-debug.yml 一致：workflow_dispatch 需要 workflow 出现在默认分支，
+# 所以在特性分支上靠提交信息里的 [emu8086] 标记触发，例如：
+#   git commit -m "ci: probe emu8086 [emu8086]"
+#
+# 本文件当前是第一阶段：只做"环境探测"。它会把
+#   - emu8086 安装目录结构
+#   - 打开一个 exe 后所有窗口 / 控件 / 控件文本
+#   - 一张桌面截图
+# 全部作为 artifact 传回来，用来确定后续脚本从哪个控件读 CS:IP、从哪读屏幕。
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ 'edidada/**' ]
+    paths:
+      - '.github/workflows/emu8086-sweep.yml'
+      - 'scripts/emu8086/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: emu8086-sweep-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  probe:
+    name: emu8086 probe
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[emu8086]')
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      EMU_URL: 'https://www.lo4d.com/get-file/emu8086/cabaade7ebab0eddb48718ae7f862939/'
+      EMU_DIR: 'C:\emu8086'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      # ----------------------------------------------------------------
+      # 1) JWasm：用官方 release 里的 win32 预编译包，避免在 Windows 上编译
+      # ----------------------------------------------------------------
+      - name: Install JWasm
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\jwasm" | Out-Null
+          curl.exe -fsSL -o "$env:RUNNER_TEMP\jwasm\jwasm.zip" `
+            "https://github.com/Baron-von-Riedesel/JWasm/releases/download/v2.20/JWasm_v220_win32.zip"
+          Expand-Archive "$env:RUNNER_TEMP\jwasm\jwasm.zip" -DestinationPath "$env:RUNNER_TEMP\jwasm" -Force
+          $exe = Get-ChildItem "$env:RUNNER_TEMP\jwasm" -Recurse -Filter 'JWasm.exe' | Select-Object -First 1
+          if (-not $exe) { throw 'JWasm.exe not found in release zip' }
+          New-Item -ItemType Directory -Force -Path "$env:GITHUB_WORKSPACE\bin" | Out-Null
+          Copy-Item $exe.FullName "$env:GITHUB_WORKSPACE\bin\jwasm.exe"
+          & "$env:GITHUB_WORKSPACE\bin\jwasm.exe" -h 2>&1 | Select-Object -First 2
+          "$env:GITHUB_WORKSPACE\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+
+      # ----------------------------------------------------------------
+      # 2) 汇编全部 66 个 asm
+      # ----------------------------------------------------------------
+      - name: Configure and build all
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cmake -S . -B build -DASM_ENABLE_RUN_TEST=OFF `
+            "-DJWASM_EXECUTABLE=$env:GITHUB_WORKSPACE\bin\jwasm.exe"
+          if ($LASTEXITCODE -ne 0) { throw 'cmake configure failed' }
+          cmake --build build --parallel
+          if ($LASTEXITCODE -ne 0) { throw 'build failed' }
+          $n = (Get-ChildItem build\bin -Recurse -Filter *.exe | Measure-Object).Count
+          "exe count: $n"
+          if ($n -ne 66) { throw "expected 66 exe, got $n" }
+
+      # ----------------------------------------------------------------
+      # 3) 装 emu8086 4.08（Inno Setup，支持 /VERYSILENT）
+      # ----------------------------------------------------------------
+      - name: Install emu8086
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36'
+          curl.exe -fsSL --retry 3 --retry-delay 5 --max-time 600 -A $ua -e 'https://emu8086.en.lo4d.com/' `
+            -o "$env:RUNNER_TEMP\emu8086.exe" $env:EMU_URL
+          Get-Item "$env:RUNNER_TEMP\emu8086.exe" | Select-Object Length, FullName
+          $p = Start-Process -FilePath "$env:RUNNER_TEMP\emu8086.exe" -Wait -PassThru -ArgumentList `
+            '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', "/DIR=$env:EMU_DIR", '/LOG=C:\emu8086-install.log'
+          "installer exit code: $($p.ExitCode)"
+          if (-not (Test-Path "$env:EMU_DIR\emu8086.exe")) {
+            Get-Content 'C:\emu8086-install.log' -ErrorAction SilentlyContinue | Select-Object -Last 40
+            throw 'emu8086.exe not installed'
+          }
+          (Get-Item "$env:EMU_DIR\emu8086.exe").VersionInfo | Format-List *
+
+      - name: Dump install tree
+        shell: pwsh
+        run: |
+          Get-ChildItem $env:EMU_DIR -Recurse | Select-Object FullName, Length |
+            Format-Table -AutoSize | Out-String -Width 200 | Tee-Object emu8086-tree.txt
+
+      - name: Install AutoIt
+        shell: pwsh
+        run: |
+          choco install autoit -y --no-progress
+          $ai = @()
+          foreach ($p in @("C:\Program Files (x86)\AutoIt3\AutoIt3.exe", "C:\Program Files\AutoIt3\AutoIt3.exe")) {
+            if (Test-Path $p) { $ai += $p }
+          }
+          if (-not $ai) { throw 'AutoIt3.exe not found' }
+          "autoit: $($ai[0])"
+          "AUTOIT=$($ai[0])" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
+      # ----------------------------------------------------------------
+      # 4) 探测：打开 lab4_3.exe，dump 窗口/控件
+      # ----------------------------------------------------------------
+      - name: Probe (lab4_3.exe)
+        shell: pwsh
+        run: |
+          $exe = Resolve-Path 'build\bin\ch5\lab4_3.exe'
+          "exe: $exe"
+          & $env:AUTOIT "$env:GITHUB_WORKSPACE\scripts\emu8086\probe.au3" "$exe" "$env:GITHUB_WORKSPACE\probe.log" 0
+          Start-Sleep -Seconds 3
+
+      - name: Screenshot
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
+          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          $g = [System.Drawing.Graphics]::FromImage($bmp)
+          $g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)
+          $bmp.Save("$env:GITHUB_WORKSPACE\desktop.png", [System.Drawing.Imaging.ImageFormat]::Png)
+          "screenshot: $((Get-Item desktop.png).Length) bytes"
+
+      - name: Summary
+        if: always()
+        shell: pwsh
+        run: |
+          Get-Process emu8086 -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          $out = @('### emu8086 probe', '', '```text')
+          if (Test-Path probe.log) { $out += (Get-Content probe.log -Tail 100) } else { $out += '(no probe.log)' }
+          $out += '```'
+          $out -join "`n" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+
+      - name: Upload probe artifacts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: emu8086-probe
+          path: |
+            probe.log
+            desktop.png
+            emu8086-tree.txt
+          if-no-files-found: warn
